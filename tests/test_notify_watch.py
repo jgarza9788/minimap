@@ -41,6 +41,33 @@ def hint_x(v): return {"type": "x", "data": v}
 
 # ---- pure parsing -----------------------------------------------------------
 
+class ReadLinesTests(unittest.TestCase):
+    def lines(self, data, limit):
+        import io
+        return list(nw.read_lines(io.BytesIO(data), limit))
+
+    def test_normal_lines_pass_through(self):
+        self.assertEqual(self.lines(b"a\nbb\n", 8), ["a\n", "bb\n"])
+
+    def test_oversize_line_is_dropped_and_next_is_read(self):
+        data = b"x" * 1000 + b"\nok\n"
+        self.assertEqual(self.lines(data, 16), ["ok\n"])
+
+    def test_oversize_without_newline_ends_cleanly(self):
+        self.assertEqual(self.lines(b"x" * 1000, 16), [])
+
+    def test_line_exactly_at_limit_is_kept(self):
+        self.assertEqual(self.lines(b"x" * 15 + b"\n", 16), ["x" * 15 + "\n"])
+
+    def test_memory_is_bounded_per_read(self):
+        class Spy:
+            def __init__(self): self.sizes = []; self.buf = __import__("io").BytesIO(b"y" * 100000 + b"\nz\n")
+            def readline(self, n): self.sizes.append(n); return self.buf.readline(n)
+        spy = Spy()
+        self.assertEqual(list(nw.read_lines(spy, 64)), ["z\n"])
+        self.assertLessEqual(max(spy.sizes), 65)
+
+
 class HintTests(unittest.TestCase):
     def test_unwraps_busctl_variant(self):
         self.assertEqual(nw.hint({"urgency": hint_y(2)}, "urgency"), 2)

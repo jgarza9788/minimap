@@ -52,6 +52,7 @@ RATE = 20.0                # notifications per second ...
 BURST = 40                 # ... with this much headroom; the rest are dropped
 SENDER_RE = re.compile(r"^:[0-9]+\.[0-9]+$")   # a bus unique name
 PID_CACHE_MAX = 256
+MAX_RECORD = 256 * 1024    # bytes read for one monitor/inotify line; longer ones are dropped
 
 
 def clip(value, limit=MAX_FIELD):
@@ -230,8 +231,27 @@ def _die_with_parent():
         pass
 
 
+def read_lines(stream, limit=MAX_RECORD):
+    """Yield decoded lines from a binary stream, never holding more than
+    limit + 1 bytes of one. A longer line is skipped to its end, so one huge
+    record costs bounded memory and the next record is read normally."""
+    while True:
+        chunk = stream.readline(limit + 1)
+        if not chunk:
+            return
+        if len(chunk) > limit and not chunk.endswith(b"\n"):
+            while True:  # discard the rest of the oversized line
+                chunk = stream.readline(limit)
+                if not chunk or chunk.endswith(b"\n"):
+                    break
+            if not chunk:
+                return
+            continue
+        yield chunk.decode("utf-8", "replace")
+
+
 def spawn(cmd):
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             preexec_fn=_die_with_parent)
     _children.append(proc)
     return proc
@@ -283,7 +303,7 @@ def emit(record):
 def run_dbus():
     """Returns the busctl exit status once the stream ends."""
     proc = spawn(["busctl", "--user", "monitor", "--json=short", "--match", MATCH])
-    for line in proc.stdout:
+    for line in read_lines(proc.stdout):
         # Flood control comes first, so a spammer costs us no bus lookups.
         if not _limiter.allow():
             continue
@@ -300,7 +320,7 @@ def run_files(directory):
     os.makedirs(os.path.join(directory, "history"), exist_ok=True)
     proc = spawn(["inotifywait", "-m", "-q", "-e", "close_write,moved_to", "--format", "%w%f",
                   directory, os.path.join(directory, "history")])
-    for line in proc.stdout:
+    for line in read_lines(proc.stdout, 4096):
         path = line.rstrip("\n")
         if not path.endswith(".json") or not _limiter.allow():
             continue
